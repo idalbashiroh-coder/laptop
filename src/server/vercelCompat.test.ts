@@ -4,9 +4,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { build as esbuild } from 'esbuild';
 import { normalizeVercelApiUrl } from './app.ts';
-import handler from '../../api/index.ts';
+import handler from './vercelHandler.ts';
 import {
   createSession,
   getDbFilePath,
@@ -174,8 +173,14 @@ test('Vercel serverless handler serves JSON endpoints (GET, POST, 404) from /tmp
   }
 });
 
-test('api/index.ts ESM bundle runs standalone without process.cwd()/data and serves bundled catalog + GAS config', async () => {
-  const bundleOut = path.resolve(os.tmpdir(), `vercel-esm-check-${Date.now()}.mjs`);
+test('pre-built api/index.mjs ESM bundle runs standalone without process.cwd()/data and serves bundled catalog + login JSON', async () => {
+  const bundlePath = path.resolve(process.cwd(), 'api/index.mjs');
+  assert.ok(fs.existsSync(bundlePath), 'Expected api/index.mjs to be built');
+  const bundledCode = fs.readFileSync(bundlePath, 'utf8');
+  assert.ok(bundledCode.length > 0);
+  assert.equal(bundledCode.includes('node_modules/express'), false);
+  assert.equal(bundledCode.includes('Dynamic require of '), false);
+
   const isolatedCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vercel-empty-cwd-'));
   const serverlessTmpDir = path.resolve(os.tmpdir(), 'albashiroh-db');
   const hadTmpDir = fs.existsSync(serverlessTmpDir);
@@ -187,18 +192,7 @@ test('api/index.ts ESM bundle runs standalone without process.cwd()/data and ser
   const prevFetch = globalThis.fetch;
 
   try {
-    await esbuild({
-      entryPoints: ['api/index.ts'],
-      bundle: true,
-      platform: 'node',
-      format: 'esm',
-      outfile: bundleOut,
-    });
-    const bundledCode = fs.readFileSync(bundleOut, 'utf8');
-    assert.ok(bundledCode.length > 0);
-    assert.equal(bundledCode.includes('node_modules/express'), false);
-
-    // Run the bundled handler in a directory with NO ./data folder and mock offline GAS
+    // Run the actual pre-built api/index.mjs in a directory with NO ./data folder and mock offline GAS
     process.chdir(isolatedCwd);
     process.env.VERCEL = '1';
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -212,7 +206,7 @@ test('api/index.ts ESM bundle runs standalone without process.cwd()/data and ser
       return prevFetch(input, init);
     }) as typeof fetch;
 
-    const mod = (await import(`file://${bundleOut}`)) as {
+    const mod = (await import(`file://${bundlePath}`)) as {
       default: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
     };
     const srv = http.createServer((req, res) => {
@@ -227,6 +221,15 @@ test('api/index.ts ESM bundle runs standalone without process.cwd()/data and ser
       const catalogJson = (await catalogRes.json()) as { success: boolean; data: { items: unknown[] } };
       assert.equal(catalogJson.success, true);
       assert.ok(catalogJson.data.items.length >= 8, `Expected bundled laptops without cwd/data, got ${catalogJson.data.items.length}`);
+
+      const loginRes = await prevFetch(`http://127.0.0.1:${addr.port}/api/index?__path=auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: 'admin', password: 'wrong' }),
+      });
+      assert.equal(loginRes.status, 401);
+      const loginJson = (await loginRes.json()) as { success: boolean; message: string };
+      assert.equal(loginJson.success, false);
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
@@ -237,9 +240,6 @@ test('api/index.ts ESM bundle runs standalone without process.cwd()/data and ser
       delete process.env.VERCEL;
     } else {
       process.env.VERCEL = prevVercel;
-    }
-    if (fs.existsSync(bundleOut)) {
-      fs.rmSync(bundleOut, { force: true });
     }
     if (fs.existsSync(isolatedCwd)) {
       fs.rmSync(isolatedCwd, { recursive: true, force: true });

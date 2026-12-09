@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createApiRequestHandler, normalizeVercelApiUrl } from '../src/server/app.ts';
+import { createApiRequestHandler, normalizeVercelApiUrl } from './app.ts';
 import {
   flushServerlessGasPushIfNeeded,
   hasPendingServerlessGasFlush,
@@ -7,7 +7,7 @@ import {
   isServerlessRuntime,
   setupDatabaseSync,
   syncFromGasIfServerlessIdle,
-} from '../src/server/spreadsheetDb.ts';
+} from './spreadsheetDb.ts';
 
 let cachedHandler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | null = null;
 let dbInitialized = false;
@@ -49,9 +49,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.end = ((...args: unknown[]) => {
         if (!flushHandled && hasPendingServerlessGasFlush()) {
           flushHandled = true;
-          void flushServerlessGasPushIfNeeded(5000).finally(() => {
-            origEnd(...(args as Parameters<typeof res.end>));
-          });
+          void flushServerlessGasPushIfNeeded(5000)
+            .catch(() => undefined)
+            .finally(() => {
+              origEnd(...(args as Parameters<typeof res.end>));
+            });
           return res;
         }
         return origEnd(...(args as Parameters<typeof res.end>));
