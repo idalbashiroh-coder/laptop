@@ -3,6 +3,7 @@ import { createApiRequestHandler, normalizeVercelApiUrl } from '../src/server/ap
 import {
   flushServerlessGasPushIfNeeded,
   hasPendingServerlessGasFlush,
+  hasServerlessGasHydrated,
   isServerlessRuntime,
   setupDatabaseSync,
   syncFromGasIfServerlessIdle,
@@ -10,7 +11,6 @@ import {
 
 let cachedHandler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | null = null;
 let dbInitialized = false;
-let coldStartSyncAttempted = false;
 
 function getHandler(): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   if (!dbInitialized) {
@@ -31,16 +31,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const apiHandler = getHandler();
 
-    // On first cold start of a Vercel instance, hydrate latest state from Google Sheets
+    // On a cold Vercel instance, hydrate latest state from Google Sheets (with bundled snapshot fallback)
     // unless this is a direct GAS bridge endpoint or sync/version (which syncs itself).
     const isGasBridgeEndpoint =
       normalizedUrl.startsWith('/api/database/gas-export') ||
       normalizedUrl.startsWith('/api/database/gas-import') ||
       normalizedUrl.startsWith('/api/sync/version');
 
-    if (isServerlessRuntime() && !coldStartSyncAttempted && !isGasBridgeEndpoint) {
-      coldStartSyncAttempted = true;
-      await syncFromGasIfServerlessIdle(0, 3500);
+    if (isServerlessRuntime() && !hasServerlessGasHydrated() && !isGasBridgeEndpoint) {
+      await syncFromGasIfServerlessIdle(3000, 8500);
     }
 
     // Ensure mutating serverless requests flush updates to Google Sheets before the Lambda freezes.

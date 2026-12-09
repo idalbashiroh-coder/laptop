@@ -18,6 +18,7 @@ let fallbackPollTimer: number | null = null;
 let reconnectDelayMs = 1000;
 let notifyTimer: number | null = null;
 let visibilityBound = false;
+let lastHttpCheckAt = 0;
 
 function ensureFallbackPoll() {
   if (typeof window === 'undefined' || fallbackPollTimer !== null) return;
@@ -47,6 +48,9 @@ function dispatchListeners() {
 
 async function checkVersionOverHttp() {
   if (listeners.size === 0) return;
+  const now = Date.now();
+  if (now - lastHttpCheckAt < 2500) return;
+  lastHttpCheckAt = now;
   try {
     const res = await fetch('/api/sync/version');
     if (!res.ok) return;
@@ -132,6 +136,7 @@ function ensureConnected() {
       if (socket === ws) {
         socket = null;
       }
+      void checkVersionOverHttp();
       scheduleReconnect();
     };
 
@@ -139,6 +144,7 @@ function ensureConnected() {
       ws.close();
     };
   } catch {
+    void checkVersionOverHttp();
     scheduleReconnect();
   }
 }

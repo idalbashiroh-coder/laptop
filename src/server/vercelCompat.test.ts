@@ -73,12 +73,20 @@ test('Vercel serverless handler serves JSON endpoints (GET, POST, 404) from /tmp
     assert.equal(statusJson.success, true);
     assert.equal(statusJson.data.worksheetCount, 16);
 
-    // 2. Simulate /api/catalog?unit=SMA
+    // 2. Simulate /api/catalog (must return bundled laptops even when GAS is offline)
+    const catalogAllRes = await prevFetch(`${baseUrl}/api/index?__path=catalog&sort=kode`);
+    assert.equal(catalogAllRes.status, 200);
+    const catalogAllJson = (await catalogAllRes.json()) as { success: boolean; data: { items: Array<{ kode_inventaris: string }> } };
+    assert.equal(catalogAllJson.success, true);
+    assert.ok(catalogAllJson.data.items.length > 0, 'Expected serverless catalog to return seeded laptops');
+
+    // 2b. Simulate /api/catalog?unit=SMA
     const catalogRes = await prevFetch(`${baseUrl}/api/index?__path=catalog&unit=SMA`);
     assert.equal(catalogRes.status, 200);
     const catalogJson = (await catalogRes.json()) as { success: boolean; data: { items: unknown[] } };
     assert.equal(catalogJson.success, true);
     assert.ok(Array.isArray(catalogJson.data.items));
+    assert.ok(catalogJson.data.items.length > 0, 'Expected SMA laptops on serverless cold start');
 
     // 3. Simulate /api/sync/version
     const syncRes = await prevFetch(`${baseUrl}/api/index?__path=sync/version`);
@@ -166,8 +174,18 @@ test('Vercel serverless handler serves JSON endpoints (GET, POST, 404) from /tmp
   }
 });
 
-test('api/index.ts compiles cleanly into a standalone ESM bundle with zero dynamic require crashes', async () => {
+test('api/index.ts ESM bundle runs standalone without process.cwd()/data and serves bundled catalog + GAS config', async () => {
   const bundleOut = path.resolve(os.tmpdir(), `vercel-esm-check-${Date.now()}.mjs`);
+  const isolatedCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vercel-empty-cwd-'));
+  const serverlessTmpDir = path.resolve(os.tmpdir(), 'albashiroh-db');
+  const hadTmpDir = fs.existsSync(serverlessTmpDir);
+  if (hadTmpDir) {
+    fs.rmSync(serverlessTmpDir, { recursive: true, force: true });
+  }
+  const prevCwd = process.cwd();
+  const prevVercel = process.env.VERCEL;
+  const prevFetch = globalThis.fetch;
+
   try {
     await esbuild({
       entryPoints: ['api/index.ts'],
@@ -179,9 +197,55 @@ test('api/index.ts compiles cleanly into a standalone ESM bundle with zero dynam
     const bundledCode = fs.readFileSync(bundleOut, 'utf8');
     assert.ok(bundledCode.length > 0);
     assert.equal(bundledCode.includes('node_modules/express'), false);
+
+    // Run the bundled handler in a directory with NO ./data folder and mock offline GAS
+    process.chdir(isolatedCwd);
+    process.env.VERCEL = '1';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.startsWith('https://script.google.com/')) {
+        return new Response(JSON.stringify({ success: false, message: 'Offline GAS test' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    const mod = (await import(`file://${bundleOut}`)) as {
+      default: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
+    };
+    const srv = http.createServer((req, res) => {
+      void mod.default(req, res);
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = srv.address();
+      assert.ok(addr && typeof addr === 'object');
+      const catalogRes = await prevFetch(`http://127.0.0.1:${addr.port}/api/index?__path=catalog&sort=kode`);
+      assert.equal(catalogRes.status, 200);
+      const catalogJson = (await catalogRes.json()) as { success: boolean; data: { items: unknown[] } };
+      assert.equal(catalogJson.success, true);
+      assert.ok(catalogJson.data.items.length >= 8, `Expected bundled laptops without cwd/data, got ${catalogJson.data.items.length}`);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   } finally {
+    process.chdir(prevCwd);
+    globalThis.fetch = prevFetch;
+    if (prevVercel === undefined) {
+      delete process.env.VERCEL;
+    } else {
+      process.env.VERCEL = prevVercel;
+    }
     if (fs.existsSync(bundleOut)) {
       fs.rmSync(bundleOut, { force: true });
+    }
+    if (fs.existsSync(isolatedCwd)) {
+      fs.rmSync(isolatedCwd, { recursive: true, force: true });
+    }
+    if (!hadTmpDir && fs.existsSync(serverlessTmpDir)) {
+      fs.rmSync(serverlessTmpDir, { recursive: true, force: true });
     }
   }
 });

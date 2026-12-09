@@ -81,6 +81,22 @@ export function CatalogView({
     loadCatalog();
   }, [unitFilter, brandFilter, conditionFilter, statusFilter, sortBy]);
 
+  useEffect(() => {
+    const hasFilter = Boolean(search || unitFilter || brandFilter || conditionFilter || statusFilter);
+    if (loading || items.length > 0 || hasFilter) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          await fetch('/api/sync/version');
+        } catch {
+          // Non-fatal pre-retry sync check
+        }
+        void loadCatalog(true);
+      })();
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [loading, items.length, search, unitFilter, brandFilter, conditionFilter, statusFilter]);
+
   const openDetail = async (laptopId: string, silent = false) => {
     if (!silent) setDetailLoading(true);
     try {

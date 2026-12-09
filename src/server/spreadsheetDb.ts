@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getBundledGasConfigSnapshot, getBundledWorkbookSnapshot } from './bundledData.ts';
 import {
   buildAutoCreatedWorkbookPlan,
   buildGasExportPayload,
@@ -33,10 +35,17 @@ import {
 } from '../shared/types.ts';
 
 function resolveRepoDataDir(): string {
+  let moduleDataDir = '';
+  try {
+    moduleDataDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data');
+  } catch {
+    moduleDataDir = '';
+  }
   const candidates = [
     path.resolve(process.cwd(), 'data'),
     path.resolve(process.cwd(), '..', 'data'),
     '/var/task/data',
+    ...(moduleDataDir ? [moduleDataDir] : []),
   ];
   for (const dir of candidates) {
     if (fs.existsSync(dir)) return dir;
@@ -100,21 +109,70 @@ function seedServerlessDataDirIfNeeded(): void {
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
-  const bundledFiles = [
-    'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json',
-    'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.xls',
-    'gas-connector-config.json',
-  ];
-  for (const filename of bundledFiles) {
-    const dest = path.resolve(dataDir, filename);
-    if (!fs.existsSync(dest)) {
-      const src = path.resolve(repoDataDir, filename);
-      if (fs.existsSync(src)) {
-        try {
-          fs.copyFileSync(src, dest);
-        } catch {
-          // Non-fatal seed copy failure; fallback initialization handles empty state
+
+  const dbDest = path.resolve(dataDir, 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json');
+  if (!fs.existsSync(dbDest)) {
+    let seededFromDisk = false;
+    const dbSrc = path.resolve(repoDataDir, 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json');
+    if (fs.existsSync(dbSrc)) {
+      try {
+        const raw = fs.readFileSync(dbSrc, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<SpreadsheetWorkbook>;
+        const bundled = getBundledWorkbookSnapshot();
+        const diskLaptopCount = parsed?.sheets?.LAPTOP?.length ?? 0;
+        const bundledLaptopCount = bundled?.sheets?.LAPTOP?.length ?? 0;
+        if (diskLaptopCount > 0 || bundledLaptopCount === 0) {
+          fs.writeFileSync(dbDest, raw, 'utf-8');
+          seededFromDisk = true;
         }
+      } catch {
+        seededFromDisk = false;
+      }
+    }
+    if (!seededFromDisk) {
+      const bundled = getBundledWorkbookSnapshot();
+      if (bundled) {
+        try {
+          fs.writeFileSync(dbDest, JSON.stringify(bundled, null, 2), 'utf-8');
+        } catch {
+          // Non-fatal bundled seed fallback
+        }
+      }
+    }
+  }
+
+  const gasDest = path.resolve(dataDir, 'gas-connector-config.json');
+  if (!fs.existsSync(gasDest)) {
+    let gasSeeded = false;
+    const gasSrc = path.resolve(repoDataDir, 'gas-connector-config.json');
+    if (fs.existsSync(gasSrc)) {
+      try {
+        fs.copyFileSync(gasSrc, gasDest);
+        gasSeeded = true;
+      } catch {
+        gasSeeded = false;
+      }
+    }
+    if (!gasSeeded) {
+      const bundledGas = getBundledGasConfigSnapshot();
+      if (bundledGas) {
+        try {
+          fs.writeFileSync(gasDest, JSON.stringify(bundledGas, null, 2), 'utf-8');
+        } catch {
+          // Non-fatal bundled gas config fallback
+        }
+      }
+    }
+  }
+
+  const xlsDest = path.resolve(dataDir, 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.xls');
+  if (!fs.existsSync(xlsDest)) {
+    const xlsSrc = path.resolve(repoDataDir, 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.xls');
+    if (fs.existsSync(xlsSrc)) {
+      try {
+        fs.copyFileSync(xlsSrc, xlsDest);
+      } catch {
+        // Non-fatal artifact copy failure
       }
     }
   }
@@ -774,6 +832,7 @@ export async function pushWorkbookToGasNow(options?: {
 
 export async function pullWorkbookFromGasNow(options?: {
   forceApply?: boolean;
+  timeoutMs?: number;
   actor?: { user_id: string; username: string; role: string };
   logAction?: boolean;
 }): Promise<{
@@ -796,7 +855,7 @@ export async function pullWorkbookFromGasNow(options?: {
     const gasRes = await fetch(pullUrl.toString(), {
       method: 'GET',
       redirect: 'follow',
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(options?.timeoutMs ?? 25000),
     });
     const text = await gasRes.text();
     let gasJson: {
@@ -962,8 +1021,13 @@ export async function flushServerlessGasPushIfNeeded(timeoutMs = 8000): Promise<
 }
 
 let activeServerlessSyncPromise: Promise<void> | null = null;
+let serverlessGasHydrated = false;
 
-export async function syncFromGasIfServerlessIdle(minIntervalMs = 6000, timeoutMs = 4500): Promise<void> {
+export function hasServerlessGasHydrated(): boolean {
+  return serverlessGasHydrated;
+}
+
+export async function syncFromGasIfServerlessIdle(minIntervalMs = 12000, timeoutMs = 8500): Promise<void> {
   if (!isServerlessRuntime()) return;
   if (activeServerlessSyncPromise) {
     await activeServerlessSyncPromise;
@@ -987,12 +1051,11 @@ export async function syncFromGasIfServerlessIdle(minIntervalMs = 6000, timeoutM
       const token = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_SYNC_TOKEN')?.nilai ?? '';
       const check = validateGasWebAppUrl(rawUrl);
       if (!autoSync || !check.valid || !check.normalized || !token) return;
-      await Promise.race([
-        pullWorkbookFromGasNow({ forceApply: false }),
-        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-      ]);
+      await pullWorkbookFromGasNow({ forceApply: false, timeoutMs });
+      serverlessGasHydrated = true;
     } catch {
-      // Non-fatal pull fallback
+      // Allow quick retry on subsequent requests when GAS cold-start times out or fails
+      lastServerlessPullAttemptAt = Date.now() - Math.max(0, minIntervalMs - 2000);
     } finally {
       activeServerlessSyncPromise = null;
     }
@@ -1523,9 +1586,9 @@ function readPersistedGasFile(): PersistedGasConfigFile | null {
         if (parsed && typeof parsed === 'object') return parsed;
       }
     }
-    return null;
+    return getBundledGasConfigSnapshot();
   } catch {
-    return null;
+    return getBundledGasConfigSnapshot();
   }
 }
 
