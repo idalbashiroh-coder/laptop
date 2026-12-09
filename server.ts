@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { createApiRouter } from './src/server/apiRoutes.ts';
+import { createApiExpressApp } from './src/server/app.ts';
 import { attachRealtimeWebSocket } from './src/server/realtimeSync.ts';
 import { setupDatabaseSync, startGasAutoPullWatcher, startSpreadsheetWatcher } from './src/server/spreadsheetDb.ts';
 
@@ -19,19 +19,7 @@ async function startServer() {
   startSpreadsheetWatcher();
   startGasAutoPullWatcher();
 
-  const app = express();
-  app.use(express.json({ limit: '4mb' }));
-
-  app.use('/api', createApiRouter());
-  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const message = err instanceof Error ? err.message : 'Permintaan API tidak valid.';
-    res.status(400).json({
-      success: false,
-      message,
-      data: null,
-      timestamp: new Date().toISOString(),
-    });
-  });
+  const app = createApiExpressApp();
 
   if (!isProduction) {
     const vite = await createViteServer({

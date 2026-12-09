@@ -37,7 +37,6 @@ import {
   type WorksheetName,
 } from '../shared/types.ts';
 import fs from 'node:fs';
-import path from 'node:path';
 import {
   appendLog,
   appendStatusHistory,
@@ -47,10 +46,12 @@ import {
   createSession,
   generateId,
   getDatabaseVersion,
+  getDbFilePath,
   getOrCreateGasConfigSync,
   getSessionUser,
   hashPassword,
   isBootstrapNeeded,
+  isServerlessRuntime,
   listBackupsSync,
   pullWorkbookFromGasNow,
   pushWorkbookToGasNow,
@@ -61,6 +62,7 @@ import {
   saveSafetyBackupSnapshot,
   seedSampleSchoolData,
   setupDatabaseSync,
+  syncFromGasIfServerlessIdle,
   toSafeUser,
   updateGasConfigSync,
   upsertSettingEntry,
@@ -180,7 +182,10 @@ export function createApiRouter(): express.Router {
     });
   });
 
-  router.get('/sync/version', (_req, res) => {
+  router.get('/sync/version', async (_req, res) => {
+    if (isServerlessRuntime()) {
+      await syncFromGasIfServerlessIdle();
+    }
     sendOk(res, 'Versi sinkronisasi database spreadsheet', getDatabaseVersion());
   });
 
@@ -2994,7 +2999,7 @@ export function createApiRouter(): express.Router {
         if (!merged.workbook) {
           return { error: merged.error ?? 'Data Google Spreadsheet tidak valid.', status: 400 as const };
         }
-        const dbPath = path.resolve(process.cwd(), 'data', 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json');
+        const dbPath = getDbFilePath();
         const backupFilename = fs.existsSync(dbPath)
           ? saveSafetyBackupSnapshot(fs.readFileSync(dbPath, 'utf-8'), 'BACKUP_PUSH_GAS')
           : null;

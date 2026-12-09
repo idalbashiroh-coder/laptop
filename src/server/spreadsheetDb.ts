@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   buildAutoCreatedWorkbookPlan,
@@ -31,18 +32,88 @@ import {
   type WorksheetName,
 } from '../shared/types.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.resolve(DATA_DIR, 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json');
-const XLS_FILE = path.resolve(DATA_DIR, 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.xls');
-const GAS_CONFIG_FILE = path.resolve(DATA_DIR, 'gas-connector-config.json');
-const BACKUP_DIR = path.resolve(DATA_DIR, 'backups');
+const REPO_DATA_DIR = path.resolve(process.cwd(), 'data');
+const SERVERLESS_DATA_DIR = path.resolve(os.tmpdir(), 'albashiroh-db');
+
+function isDirectoryWritable(dir: string): boolean {
+  try {
+    if (fs.existsSync(dir)) {
+      fs.accessSync(dir, fs.constants.W_OK);
+      return true;
+    }
+    fs.accessSync(path.dirname(dir), fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isServerlessRuntime(): boolean {
+  if (
+    Boolean(
+      process.env.VERCEL ||
+        process.env.VERCEL_ENV ||
+        process.env.VERCEL_URL ||
+        process.env.AWS_LAMBDA_FUNCTION_NAME
+    )
+  ) {
+    return true;
+  }
+  return !isDirectoryWritable(REPO_DATA_DIR);
+}
+
+function getDataDir(): string {
+  return isServerlessRuntime() ? SERVERLESS_DATA_DIR : REPO_DATA_DIR;
+}
+
+export function getDbFilePath(): string {
+  return path.resolve(getDataDir(), 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json');
+}
+
+function getXlsFilePath(): string {
+  return path.resolve(getDataDir(), 'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.xls');
+}
+
+function getGasConfigFilePath(): string {
+  return path.resolve(getDataDir(), 'gas-connector-config.json');
+}
+
+function getBackupDir(): string {
+  return path.resolve(getDataDir(), 'backups');
+}
+
+function seedServerlessDataDirIfNeeded(): void {
+  const dataDir = getDataDir();
+  if (dataDir === REPO_DATA_DIR) return;
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  const bundledFiles = [
+    'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json',
+    'DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.xls',
+    'gas-connector-config.json',
+  ];
+  for (const filename of bundledFiles) {
+    const dest = path.resolve(dataDir, filename);
+    if (!fs.existsSync(dest)) {
+      const src = path.resolve(REPO_DATA_DIR, filename);
+      if (fs.existsSync(src)) {
+        try {
+          fs.copyFileSync(src, dest);
+        } catch {
+          // Non-fatal seed copy failure; fallback initialization handles empty state
+        }
+      }
+    }
+  }
+}
 
 export const DEFAULT_GAS_WEBAPP_URL =
   process.env.GAS_WEBAPP_URL?.trim() ||
   'https://script.google.com/macros/s/AKfycbzJ-yoYbgLmIu8vIhrvzHUD10sqR2f27ssarJ536xt0wGjK3IWnl5FqowZee9ol6qb_/exec';
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+let fallbackProcessSessionKey: string | null = null;
 
 interface SessionEntry {
   token: string;
@@ -50,7 +121,14 @@ interface SessionEntry {
   expiresAt: number;
 }
 
+interface SessionTokenPayload {
+  uid: string;
+  exp: number;
+  jti: string;
+}
+
 const activeSessions = new Map<string, SessionEntry>();
+const revokedTokens = new Set<string>();
 
 export interface DatabaseSyncEvent {
   version: string;
@@ -69,10 +147,12 @@ function computeContentHash(raw: string): string {
 }
 
 function refreshHashFromDiskSync(): { hash: string; updatedAt: string } {
-  if (!fs.existsSync(DB_FILE)) {
+  seedServerlessDataDirIfNeeded();
+  const dbFile = getDbFilePath();
+  if (!fs.existsSync(dbFile)) {
     return { hash: currentDbHash, updatedAt: currentDbUpdatedAt };
   }
-  const raw = fs.readFileSync(DB_FILE, 'utf-8');
+  const raw = fs.readFileSync(dbFile, 'utf-8');
   const hash = computeContentHash(raw);
   let updatedAt = currentDbUpdatedAt;
   try {
@@ -89,7 +169,9 @@ function refreshHashFromDiskSync(): { hash: string; updatedAt: string } {
 }
 
 export function getDatabaseVersion(): { version: string; updatedAt: string } {
-  if (!currentDbHash && fs.existsSync(DB_FILE)) {
+  seedServerlessDataDirIfNeeded();
+  const dbFile = getDbFilePath();
+  if ((!currentDbHash || isServerlessRuntime()) && fs.existsSync(dbFile)) {
     const { hash, updatedAt } = refreshHashFromDiskSync();
     return { version: hash, updatedAt };
   }
@@ -114,10 +196,12 @@ function emitWorkbookChange(event: DatabaseSyncEvent): void {
 }
 
 export function startSpreadsheetWatcher(): void {
-  if (watcherStarted) return;
+  if (watcherStarted || isServerlessRuntime()) return;
   watcherStarted = true;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const dbFile = getDbFilePath();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
   refreshHashFromDiskSync();
 
@@ -125,16 +209,16 @@ export function startSpreadsheetWatcher(): void {
   const checkExternalModification = () => {
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      if (!fs.existsSync(DB_FILE)) return;
+      if (!fs.existsSync(dbFile)) return;
       try {
-        const raw = fs.readFileSync(DB_FILE, 'utf-8');
+        const raw = fs.readFileSync(dbFile, 'utf-8');
         const nextHash = computeContentHash(raw);
         if (!nextHash || nextHash === currentDbHash) return;
 
         // Validate JSON before treating external modification as ready
         JSON.parse(raw);
         const wb = readWorkbook();
-        const finalRaw = fs.readFileSync(DB_FILE, 'utf-8');
+        const finalRaw = fs.readFileSync(dbFile, 'utf-8');
         currentDbHash = computeContentHash(finalRaw);
         currentDbUpdatedAt = wb.meta.last_updated_at;
         emitWorkbookChange({
@@ -149,8 +233,8 @@ export function startSpreadsheetWatcher(): void {
   };
 
   try {
-    const dirWatcher = fs.watch(DATA_DIR, { persistent: false }, (_eventType, filename) => {
-      if (!filename || filename === path.basename(DB_FILE)) {
+    const dirWatcher = fs.watch(dataDir, { persistent: false }, (_eventType, filename) => {
+      if (!filename || filename === path.basename(dbFile)) {
         checkExternalModification();
       }
     });
@@ -161,7 +245,7 @@ export function startSpreadsheetWatcher(): void {
     // Fallback below handles environments without fs.watch
   }
 
-  fs.watchFile(DB_FILE, { persistent: false, interval: 450 }, (curr, prev) => {
+  fs.watchFile(dbFile, { persistent: false, interval: 450 }, (curr, prev) => {
     if (curr.mtimeMs !== prev.mtimeMs || curr.size !== prev.size) {
       checkExternalModification();
     }
@@ -215,24 +299,94 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
+function resolveSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    return envSecret;
+  }
+  // Derive deterministically from the persisted GAS sync token so stateless
+  // HMAC tokens stay valid across Vercel serverless function invocations.
+  const persisted = readPersistedGasFile();
+  let seed = persisted?.syncToken?.trim() ?? '';
+  if (!seed) {
+    seedServerlessDataDirIfNeeded();
+    const dbFile = getDbFilePath();
+    if (fs.existsSync(dbFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(dbFile, 'utf-8')) as Partial<SpreadsheetWorkbook>;
+        seed = parsed.sheets?.PENGATURAN?.find((p) => p.kunci === 'GAS_SYNC_TOKEN')?.nilai?.trim() ?? '';
+      } catch {
+        // Ignore unreadable DB file during key derivation
+      }
+    }
+  }
+  if (seed) {
+    return crypto.createHmac('sha256', seed).update('albashiroh-session-key-v1').digest('hex');
+  }
+  if (!fallbackProcessSessionKey) {
+    fallbackProcessSessionKey = crypto.randomBytes(32).toString('hex');
+  }
+  return fallbackProcessSessionKey;
+}
+
 export function createSession(userId: string): { token: string; expiresAt: string } {
-  const raw = crypto.randomBytes(24).toString('hex');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(`${userId}:${raw}`).digest('hex').slice(0, 16);
-  const token = `${raw}.${sig}`;
   const expiresAt = Date.now() + SESSION_TTL_MS;
+  const payload: SessionTokenPayload = {
+    uid: userId,
+    exp: expiresAt,
+    jti: crypto.randomBytes(12).toString('hex'),
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', resolveSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  const token = `v1.${payloadB64}.${sig}`;
   activeSessions.set(token, { token, userId, expiresAt });
   return { token, expiresAt: new Date(expiresAt).toISOString() };
 }
 
-export function getSessionUser(token: string | undefined, wb: SpreadsheetWorkbook): SafeUser | null {
-  if (!token) return null;
+function verifySessionToken(token: string): string | null {
+  if (!token || revokedTokens.has(token)) return null;
   const entry = activeSessions.get(token);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    activeSessions.delete(token);
+  if (entry) {
+    if (Date.now() > entry.expiresAt) {
+      activeSessions.delete(token);
+      return null;
+    }
+    return entry.userId;
+  }
+  if (!token.startsWith('v1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', resolveSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sigB64, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     return null;
   }
-  const user = wb.sheets.USERS.find((u) => u.user_id === entry.userId && u.status_aktif);
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    ) as Partial<SessionTokenPayload>;
+    if (!decoded.uid || typeof decoded.exp !== 'number') return null;
+    if (Date.now() > decoded.exp) return null;
+    return decoded.uid;
+  } catch {
+    return null;
+  }
+}
+
+export function getSessionUser(token: string | undefined, wb: SpreadsheetWorkbook): SafeUser | null {
+  if (!token) return null;
+  const userId = verifySessionToken(token);
+  if (!userId) return null;
+  const user = wb.sheets.USERS.find((u) => u.user_id === userId && u.status_aktif);
   if (!user) return null;
   return toSafeUser(user, wb);
 }
@@ -240,6 +394,10 @@ export function getSessionUser(token: string | undefined, wb: SpreadsheetWorkboo
 export function revokeSession(token: string | undefined): void {
   if (token) {
     activeSessions.delete(token);
+    if (revokedTokens.size > 2000) {
+      revokedTokens.clear();
+    }
+    revokedTokens.add(token);
   }
 }
 
@@ -470,10 +628,12 @@ function createEmptyWorkbookStruct(now: string): SpreadsheetWorkbook {
 }
 
 export function readWorkbook(): SpreadsheetWorkbook {
-  if (!fs.existsSync(DB_FILE)) {
+  seedServerlessDataDirIfNeeded();
+  const dbFile = getDbFilePath();
+  if (!fs.existsSync(dbFile)) {
     return setupDatabaseSync();
   }
-  const raw = fs.readFileSync(DB_FILE, 'utf-8');
+  const raw = fs.readFileSync(dbFile, 'utf-8');
   const parsed = JSON.parse(raw) as SpreadsheetWorkbook;
   if (
     parsed.headers?.PENGAJUAN?.includes('nama_kegiatan') ||
@@ -493,6 +653,8 @@ let gasAutoPullStarted = false;
 let lastLocalMutationAt = 0;
 let lastGasPushCompletedAt = 0;
 let lastSyncedGasDigest = '';
+let needsServerlessGasFlush = false;
+let lastServerlessPullAttemptAt = 0;
 
 export function recordSyncedGasDigest(wb: SpreadsheetWorkbook): void {
   lastSyncedGasDigest = computeGasSyncDigest(wb.sheets);
@@ -667,9 +829,10 @@ export async function pullWorkbookFromGasNow(options?: {
         throw new Error(merged.error ?? 'Data Google Spreadsheet tidak lolos validasi.');
       }
 
+      const dbFile = getDbFilePath();
       const backupFilename =
-        incomingDigest !== localDigest && fs.existsSync(DB_FILE)
-          ? saveSafetyBackupSnapshot(fs.readFileSync(DB_FILE, 'utf-8'), 'BACKUP_PULL_GAS')
+        incomingDigest !== localDigest && fs.existsSync(dbFile)
+          ? saveSafetyBackupSnapshot(fs.readFileSync(dbFile, 'utf-8'), 'BACKUP_PULL_GAS')
           : null;
 
       upsertSettingEntry(merged.workbook, {
@@ -722,7 +885,7 @@ export async function pullWorkbookFromGasNow(options?: {
 }
 
 export function startGasAutoPullWatcher(): void {
-  if (gasAutoPullStarted) return;
+  if (gasAutoPullStarted || isServerlessRuntime()) return;
   gasAutoPullStarted = true;
 
   const timer = setInterval(() => {
@@ -749,7 +912,75 @@ export function startGasAutoPullWatcher(): void {
   timer.unref?.();
 }
 
+export function hasPendingServerlessGasFlush(): boolean {
+  return needsServerlessGasFlush;
+}
+
+export async function flushServerlessGasPushIfNeeded(timeoutMs = 8000): Promise<void> {
+  if (!needsServerlessGasFlush) return;
+  needsServerlessGasFlush = false;
+  try {
+    const wb = readWorkbook();
+    const autoSync = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_AUTO_SYNC')?.nilai === 'true';
+    const rawUrl = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_WEBAPP_URL')?.nilai ?? '';
+    const token = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_SYNC_TOKEN')?.nilai ?? '';
+    const check = validateGasWebAppUrl(rawUrl);
+    if (!autoSync || !check.valid || !check.normalized || !token) return;
+    await Promise.race([
+      pushWorkbookToGasNow({ logAction: false }),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  } catch {
+    // Non-fatal background sync error on serverless
+  }
+}
+
+let activeServerlessSyncPromise: Promise<void> | null = null;
+
+export async function syncFromGasIfServerlessIdle(minIntervalMs = 6000, timeoutMs = 4500): Promise<void> {
+  if (!isServerlessRuntime()) return;
+  if (activeServerlessSyncPromise) {
+    await activeServerlessSyncPromise;
+    return;
+  }
+  if (gasPushInFlight || gasPullInFlight || needsServerlessGasFlush) return;
+  const nowMs = Date.now();
+  if (nowMs - lastLocalMutationAt < 4500 || nowMs - lastGasPushCompletedAt < 4500) {
+    return;
+  }
+  if (nowMs - lastServerlessPullAttemptAt < minIntervalMs) {
+    return;
+  }
+  lastServerlessPullAttemptAt = nowMs;
+
+  const task = (async () => {
+    try {
+      const wb = readWorkbook();
+      const autoSync = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_AUTO_SYNC')?.nilai === 'true';
+      const rawUrl = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_WEBAPP_URL')?.nilai ?? '';
+      const token = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_SYNC_TOKEN')?.nilai ?? '';
+      const check = validateGasWebAppUrl(rawUrl);
+      if (!autoSync || !check.valid || !check.normalized || !token) return;
+      await Promise.race([
+        pullWorkbookFromGasNow({ forceApply: false }),
+        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+      ]);
+    } catch {
+      // Non-fatal pull fallback
+    } finally {
+      activeServerlessSyncPromise = null;
+    }
+  })();
+
+  activeServerlessSyncPromise = task;
+  await task;
+}
+
 function scheduleBackgroundGasPush(): void {
+  if (isServerlessRuntime()) {
+    needsServerlessGasFlush = true;
+    return;
+  }
   if (gasPushTimer) clearTimeout(gasPushTimer);
   gasPushTimer = setTimeout(() => {
     gasPushTimer = null;
@@ -770,8 +1001,10 @@ function scheduleBackgroundGasPush(): void {
 }
 
 export function writeWorkbook(wb: SpreadsheetWorkbook, options?: { skipGasPush?: boolean }): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const dbFile = getDbFilePath();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
   wb.meta.last_updated_at = new Date().toISOString();
   const serialized = JSON.stringify(wb, null, 2);
@@ -779,9 +1012,9 @@ export function writeWorkbook(wb: SpreadsheetWorkbook, options?: { skipGasPush?:
   currentDbHash = nextHash;
   currentDbUpdatedAt = wb.meta.last_updated_at;
 
-  const tmpFile = `${DB_FILE}.tmp`;
+  const tmpFile = `${dbFile}.tmp`;
   fs.writeFileSync(tmpFile, serialized, 'utf-8');
-  fs.renameSync(tmpFile, DB_FILE);
+  fs.renameSync(tmpFile, dbFile);
 
   emitWorkbookChange({
     version: nextHash,
@@ -800,11 +1033,14 @@ export function writeWorkbook(wb: SpreadsheetWorkbook, options?: { skipGasPush?:
  * initial roles, and baseline configuration exist without deleting existing records.
  */
 export function setupDatabaseSync(): SpreadsheetWorkbook {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  seedServerlessDataDirIfNeeded();
+  const dataDir = getDataDir();
+  const dbFile = getDbFilePath();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
   const now = new Date().toISOString();
-  if (!fs.existsSync(DB_FILE)) {
+  if (!fs.existsSync(dbFile)) {
     const fresh = createEmptyWorkbookStruct(now);
     hydrateGasSettingsIntoWorkbook(fresh, 'SYSTEM');
     if (!fresh.sheets.PENGATURAN.some((p) => p.kunci === 'GAS_SYNC_TOKEN' && p.nilai)) {
@@ -828,7 +1064,7 @@ export function setupDatabaseSync(): SpreadsheetWorkbook {
     return fresh;
   }
 
-  const existing = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')) as Partial<SpreadsheetWorkbook>;
+  const existing = JSON.parse(fs.readFileSync(dbFile, 'utf-8')) as Partial<SpreadsheetWorkbook>;
   const fresh = createEmptyWorkbookStruct(now);
   const merged: SpreadsheetWorkbook = {
     meta: {
@@ -1006,14 +1242,15 @@ export function createNotificationRecord(
 }
 
 export function createBackupSync(actorUsername: string): { filename: string; path: string; created_at: string; size_bytes: number } {
-  if (!fs.existsSync(BACKUP_DIR)) {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const backupDir = getBackupDir();
+  if (!fs.existsSync(backupDir)) {
+    fs.mkdirSync(backupDir, { recursive: true });
   }
   const wb = readWorkbook();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const filename = `BACKUP_ALBASHIROH_${stamp}.json`;
-  const targetPath = path.resolve(BACKUP_DIR, filename);
-  if (!targetPath.startsWith(BACKUP_DIR + path.sep)) {
+  const targetPath = path.resolve(backupDir, filename);
+  if (!targetPath.startsWith(backupDir + path.sep)) {
     throw new Error('Path backup tidak valid.');
   }
   const content = JSON.stringify(wb, null, 2);
@@ -1038,11 +1275,12 @@ export function createBackupSync(actorUsername: string): { filename: string; pat
 }
 
 export function listBackupsSync(): Array<{ filename: string; created_at: string; size_bytes: number }> {
-  if (!fs.existsSync(BACKUP_DIR)) return [];
-  const files = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.json'));
+  const backupDir = getBackupDir();
+  if (!fs.existsSync(backupDir)) return [];
+  const files = fs.readdirSync(backupDir).filter((f) => f.endsWith('.json'));
   return files
     .map((filename) => {
-      const fullPath = path.resolve(BACKUP_DIR, filename);
+      const fullPath = path.resolve(backupDir, filename);
       const stat = fs.statSync(fullPath);
       return {
         filename,
@@ -1058,8 +1296,10 @@ function writeSpreadsheetFileArtifact(wb: SpreadsheetWorkbook): {
   path: string;
   size_bytes: number;
 } {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const xlsFile = getXlsFilePath();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
   const sheets = WORKSHEET_SCHEMAS.map((schema) => {
     const rows = (wb.sheets[schema.name] as unknown as Array<Record<string, unknown>>).map((row) =>
@@ -1072,11 +1312,11 @@ function writeSpreadsheetFileArtifact(wb: SpreadsheetWorkbook): {
     };
   });
   const xml = buildSpreadsheetMLWorkbook(sheets);
-  const tmpXls = `${XLS_FILE}.tmp`;
+  const tmpXls = `${xlsFile}.tmp`;
   fs.writeFileSync(tmpXls, xml, 'utf-8');
-  fs.renameSync(tmpXls, XLS_FILE);
+  fs.renameSync(tmpXls, xlsFile);
 
-  const filename = path.basename(XLS_FILE);
+  const filename = path.basename(xlsFile);
   return {
     filename,
     path: `data/${filename}`,
@@ -1100,25 +1340,29 @@ export function autoCreateSpreadsheetDatabaseSync(params: {
   xlsPath: string;
   xlsSizeBytes: number;
 } {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  seedServerlessDataDirIfNeeded();
+  const dataDir = getDataDir();
+  const dbFile = getDbFilePath();
+  const backupDir = getBackupDir();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
 
   let existing: Partial<SpreadsheetWorkbook> | null = null;
   let backupFilename: string | null = null;
 
-  if (fs.existsSync(DB_FILE)) {
+  if (fs.existsSync(dbFile)) {
     try {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
+      const raw = fs.readFileSync(dbFile, 'utf-8');
       existing = JSON.parse(raw) as Partial<SpreadsheetWorkbook>;
       if (params.mode === 'fresh_reset') {
-        if (!fs.existsSync(BACKUP_DIR)) {
-          fs.mkdirSync(BACKUP_DIR, { recursive: true });
+        if (!fs.existsSync(backupDir)) {
+          fs.mkdirSync(backupDir, { recursive: true });
         }
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         backupFilename = `BACKUP_AUTO_RESET_${stamp}.json`;
-        const targetBackup = path.resolve(BACKUP_DIR, backupFilename);
-        if (targetBackup.startsWith(BACKUP_DIR + path.sep)) {
+        const targetBackup = path.resolve(backupDir, backupFilename);
+        if (targetBackup.startsWith(backupDir + path.sep)) {
           fs.writeFileSync(targetBackup, raw, 'utf-8');
         }
       }
@@ -1244,10 +1488,16 @@ interface PersistedGasConfigFile {
 
 function readPersistedGasFile(): PersistedGasConfigFile | null {
   try {
-    if (!fs.existsSync(GAS_CONFIG_FILE)) return null;
-    const raw = fs.readFileSync(GAS_CONFIG_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as PersistedGasConfigFile;
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    seedServerlessDataDirIfNeeded();
+    const candidates = [getGasConfigFilePath(), path.resolve(REPO_DATA_DIR, 'gas-connector-config.json')];
+    for (const filePath of candidates) {
+      if (fs.existsSync(filePath)) {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const parsed = JSON.parse(raw) as PersistedGasConfigFile;
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -1255,10 +1505,12 @@ function readPersistedGasFile(): PersistedGasConfigFile | null {
 
 function writePersistedGasFile(cfg: PersistedGasConfigFile): void {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    const dataDir = getDataDir();
+    const gasConfigFile = getGasConfigFilePath();
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
     }
-    const tmp = `${GAS_CONFIG_FILE}.tmp`;
+    const tmp = `${gasConfigFile}.tmp`;
     fs.writeFileSync(
       tmp,
       JSON.stringify(
@@ -1274,7 +1526,7 @@ function writePersistedGasFile(cfg: PersistedGasConfigFile): void {
       ),
       'utf-8'
     );
-    fs.renameSync(tmp, GAS_CONFIG_FILE);
+    fs.renameSync(tmp, gasConfigFile);
   } catch {
     // Non-fatal file mirror failure
   }
@@ -1532,13 +1784,14 @@ export function verifyGasTokenTimingSafe(providedToken: string | undefined, expe
 }
 
 export function saveSafetyBackupSnapshot(rawContent: string, prefix = 'BACKUP_GAS_SYNC'): string {
-  if (!fs.existsSync(BACKUP_DIR)) {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const backupDir = getBackupDir();
+  if (!fs.existsSync(backupDir)) {
+    fs.mkdirSync(backupDir, { recursive: true });
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const filename = `${prefix}_${stamp}.json`;
-  const targetPath = path.resolve(BACKUP_DIR, filename);
-  if (!targetPath.startsWith(BACKUP_DIR + path.sep)) {
+  const targetPath = path.resolve(backupDir, filename);
+  if (!targetPath.startsWith(backupDir + path.sep)) {
     throw new Error('Path backup tidak valid.');
   }
   fs.writeFileSync(targetPath, rawContent, 'utf-8');
