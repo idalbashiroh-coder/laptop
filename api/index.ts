@@ -8,10 +8,6 @@ import {
   syncFromGasIfServerlessIdle,
 } from '../src/server/spreadsheetDb.ts';
 
-export const config = {
-  maxDuration: 30,
-};
-
 let cachedHandler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | null = null;
 let dbInitialized = false;
 let coldStartSyncAttempted = false;

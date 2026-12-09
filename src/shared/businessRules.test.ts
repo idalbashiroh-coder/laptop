@@ -637,14 +637,18 @@ test('validateGasWebAppUrl enforces HTTPS and Google Apps Script allowlisted hos
   assert.equal(validateGasWebAppUrl('https://example.com/macros/s/abc/exec').valid, false);
 });
 
-test('generateGoogleAppsScriptCode includes all 16 worksheets, URL, token, and two-way handlers', () => {
+test('generateGoogleAppsScriptCode includes all 16 worksheets, URL, token, auto-sync on change, and locked handlers', () => {
   const code = generateGoogleAppsScriptCode({
     appBaseUrl: 'https://laptop.albashiroh.sch.id/',
     syncToken: 'tok_demo_9988',
   });
   assert.ok(code.includes('https://laptop.albashiroh.sch.id'));
   assert.ok(code.includes('tok_demo_9988'));
+  assert.ok(code.includes('AUTO_SYNC_ON_CHANGE: true'));
   assert.ok(code.includes('setup16SheetsStructure'));
+  assert.ok(code.includes('handleSpreadsheetChange'));
+  assert.ok(code.includes('enableAutoSyncOnChangeTrigger'));
+  assert.ok(code.includes('LockService.getScriptLock()'));
   assert.ok(code.includes('syncFromApp'));
   assert.ok(code.includes('pushToApp'));
   assert.ok(code.includes('parseJsonResponse_'));

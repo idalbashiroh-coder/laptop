@@ -1014,17 +1014,18 @@ export function generateGoogleAppsScriptCode(params: {
  * Cara Pasang:
  * 1. Buka Google Spreadsheet Anda -> klik Ekstensi -> Apps Script.
  * 2. Hapus isi editor, lalu tempel seluruh kode ini dan Simpan (Ctrl+S).
- * 3. Jalankan fungsi setup16SheetsStructure() atau refresh Google Sheets,
- *    lalu gunakan menu "Katalog Laptop Albashiroh".
- * 4. Untuk sinkronisasi 2 arah dari aplikasi web: klik Terapkan -> Deployment baru
- *    -> pilih Jenis: Aplikasi web -> Yang memiliki akses: Siapa saja -> Terapkan,
- *    lalu tempel URL Web App ke menu Database 16 Sheet di aplikasi.
+ * 3. Jalankan fungsi setup16SheetsStructure() sekali dari editor Apps Script
+ *    (mengaktifkan struktur 16 sheet + auto-sync otomatis saat sheet diubah).
+ * 4. Klik Terapkan -> Deployment baru -> Jenis: Aplikasi web
+ *    -> Yang memiliki akses: Siapa saja -> Terapkan, lalu tempel URL /exec
+ *    ke menu Database 16 Sheet di aplikasi web.
  */
 
 const ALBASHIROH_CONFIG = {
   SPREADSHEET_NAME: ${JSON.stringify(spreadsheetName)},
   APP_BASE_URL: ${JSON.stringify(cleanUrl)},
   SYNC_TOKEN: ${JSON.stringify(safeToken)},
+  AUTO_SYNC_ON_CHANGE: true,
 };
 
 const WORKSHEET_SCHEMAS = [
@@ -1037,36 +1038,109 @@ function onOpen() {
     .addItem('1. Buat / Lengkapi 16 Worksheet & Header', 'setup16SheetsStructure')
     .addItem('2. Tarik Data Terbaru dari Aplikasi (Pull)', 'syncFromApp')
     .addItem('3. Kirim Perubahan Sheet ke Aplikasi (Push)', 'pushToApp')
+    .addItem('4. Aktifkan Auto-Sync saat Sheet Diedit', 'enableAutoSyncOnChangeTrigger')
     .addToUi();
 }
 
 /**
- * Membuat seluruh 16 worksheet beserta header kolom resmi.
- * Aman dijalankan ulang tanpa menghapus data yang sudah ada.
+ * Membuat seluruh 16 worksheet beserta header kolom resmi dan memasang
+ * trigger sinkronisasi otomatis saat spreadsheet diubah.
  */
 function setup16SheetsStructure() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  WORKSHEET_SCHEMAS.forEach(function (schema) {
-    let sheet = ss.getSheetByName(schema.name);
-    if (!sheet) {
-      sheet = ss.insertSheet(schema.name);
-    }
-    const headerRange = sheet.getRange(1, 1, 1, schema.columns.length);
-    headerRange.setValues([schema.columns]);
-    headerRange
-      .setFontWeight('bold')
-      .setFontColor('#FFFFFF')
-      .setBackground('#17365D');
-    sheet.setFrozenRows(1);
-  });
+  ensure16SheetsInitialized_(ss, true);
 
-  // Hapus Sheet1 bawaan kosong jika semua 16 sheet resmi sudah terbentuk
-  const defaultSheet = ss.getSheetByName('Sheet1');
-  if (defaultSheet && ss.getSheets().length > WORKSHEET_SCHEMAS.length && defaultSheet.getLastRow() === 0) {
-    ss.deleteSheet(defaultSheet);
+  if (ALBASHIROH_CONFIG.AUTO_SYNC_ON_CHANGE) {
+    try {
+      ensureAutoSyncTriggerInstalled_(ss);
+    } catch (_) {
+      // Abaikan jika izin trigger belum diberikan saat dipanggil dari Web App
+    }
   }
 
-  return 'Struktur 16 worksheet siap digunakan.';
+  return 'Struktur 16 worksheet & auto-sync on change siap digunakan.';
+}
+
+function ensure16SheetsInitialized_(ss, forceFormat) {
+  let modifiedStructure = false;
+  WORKSHEET_SCHEMAS.forEach(function (schema) {
+    let sheet = ss.getSheetByName(schema.name);
+    let isNewSheet = false;
+    if (!sheet) {
+      sheet = ss.insertSheet(schema.name);
+      isNewSheet = true;
+      modifiedStructure = true;
+    }
+
+    if (forceFormat || isNewSheet || sheet.getLastRow() === 0) {
+      const headerRange = sheet.getRange(1, 1, 1, schema.columns.length);
+      headerRange.setValues([schema.columns]);
+      headerRange
+        .setFontWeight('bold')
+        .setFontColor('#FFFFFF')
+        .setBackground('#17365D');
+      sheet.setFrozenRows(1);
+    }
+  });
+
+  if (forceFormat || modifiedStructure) {
+    const defaultSheet = ss.getSheetByName('Sheet1');
+    if (defaultSheet && ss.getSheets().length > WORKSHEET_SCHEMAS.length && defaultSheet.getLastRow() === 0) {
+      ss.deleteSheet(defaultSheet);
+    }
+  }
+}
+
+function enableAutoSyncOnChangeTrigger() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureAutoSyncTriggerInstalled_(ss);
+  showAlertSafe_('Auto-Sync saat sheet diedit berhasil diaktifkan.');
+}
+
+function ensureAutoSyncTriggerInstalled_(ss) {
+  const existing = ScriptApp.getUserTriggers(ss);
+  let hasEdit = false;
+  let hasChange = false;
+  existing.forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === 'handleSpreadsheetChange') {
+      if (trigger.getEventType() === ScriptApp.EventType.ON_EDIT) hasEdit = true;
+      if (trigger.getEventType() === ScriptApp.EventType.ON_CHANGE) hasChange = true;
+    }
+  });
+  if (!hasEdit) {
+    ScriptApp.newTrigger('handleSpreadsheetChange').forSpreadsheet(ss).onEdit().create();
+  }
+  if (!hasChange) {
+    ScriptApp.newTrigger('handleSpreadsheetChange').forSpreadsheet(ss).onChange().create();
+  }
+}
+
+/**
+ * Handler sinkronisasi otomatis saat ada perubahan data di Google Spreadsheet.
+ */
+function handleSpreadsheetChange(e) {
+  if (!ALBASHIROH_CONFIG.AUTO_SYNC_ON_CHANGE) return;
+  if (!ALBASHIROH_CONFIG.APP_BASE_URL || !ALBASHIROH_CONFIG.SYNC_TOKEN) return;
+
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const lastAppWriteMs = Number(props.getProperty('LAST_APP_WRITE_MS') || '0');
+    if (Date.now() - lastAppWriteMs < 5000) {
+      return;
+    }
+
+    if (e && e.range && typeof e.range.getSheet === 'function') {
+      const sheetName = e.range.getSheet().getName();
+      const isOfficialSheet = WORKSHEET_SCHEMAS.some(function (s) { return s.name === sheetName; });
+      if (!isOfficialSheet) return;
+      if (typeof e.range.getRow === 'function' && e.range.getRow() <= 1) return;
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    pushWorkbookInternal_(ss, false);
+  } catch (err) {
+    Logger.log('Auto-sync on change gagal: ' + (err && err.message ? err.message : String(err)));
+  }
 }
 
 /**
@@ -1090,8 +1164,15 @@ function syncFromApp() {
     throw new Error(body.message || 'Gagal menarik data dari aplikasi (HTTP ' + code + ').');
   }
 
-  applyPayloadToSpreadsheet_(ss, body.data);
-  SpreadsheetApp.getUi().alert('Sinkronisasi berhasil! 16 worksheet telah diperbarui dari aplikasi.');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    markAppWriteTimestamp_();
+    applyPayloadToSpreadsheet_(ss, body.data);
+  } finally {
+    lock.releaseLock();
+  }
+  showAlertSafe_('Sinkronisasi berhasil! 16 worksheet telah diperbarui dari aplikasi.');
 }
 
 /**
@@ -1099,25 +1180,59 @@ function syncFromApp() {
  */
 function pushToApp() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const payload = readWorkbookFromSpreadsheet_(ss);
-  const url = ALBASHIROH_CONFIG.APP_BASE_URL + '/api/database/gas-import';
-  const response = UrlFetchApp.fetch(url, {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      'X-GAS-Token': ALBASHIROH_CONFIG.SYNC_TOKEN,
-    },
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true,
-  });
+  pushWorkbookInternal_(ss, true);
+}
 
-  const code = response.getResponseCode();
-  const body = parseJsonResponse_(response, code);
-  if (code < 200 || code >= 300 || !body.success) {
-    throw new Error(body.message || 'Gagal mengirim data ke aplikasi (HTTP ' + code + ').');
+function pushWorkbookInternal_(ss, interactive) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    if (interactive) {
+      throw new Error('Sinkronisasi lain sedang berjalan. Coba beberapa detik lagi.');
+    }
+    return;
   }
 
-  SpreadsheetApp.getUi().alert('Berhasil! Data Google Spreadsheet telah tersimpan di aplikasi.');
+  try {
+    const payload = readWorkbookFromSpreadsheet_(ss);
+    const url = ALBASHIROH_CONFIG.APP_BASE_URL + '/api/database/gas-import';
+    const response = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        'X-GAS-Token': ALBASHIROH_CONFIG.SYNC_TOKEN,
+      },
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true,
+    });
+
+    const code = response.getResponseCode();
+    const body = parseJsonResponse_(response, code);
+    if (code < 200 || code >= 300 || !body.success) {
+      throw new Error(body.message || 'Gagal mengirim data ke aplikasi (HTTP ' + code + ').');
+    }
+
+    if (interactive) {
+      showAlertSafe_('Berhasil! Data Google Spreadsheet telah tersimpan di aplikasi.');
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function markAppWriteTimestamp_() {
+  try {
+    PropertiesService.getScriptProperties().setProperty('LAST_APP_WRITE_MS', String(Date.now()));
+  } catch (_) {
+    // Abaikan jika script properties tidak tersedia
+  }
+}
+
+function showAlertSafe_(msg) {
+  try {
+    SpreadsheetApp.getUi().alert(msg);
+  } catch (_) {
+    Logger.log(msg);
+  }
 }
 
 function parseJsonResponse_(response, code) {
@@ -1130,10 +1245,10 @@ function parseJsonResponse_(response, code) {
       throw new Error(
         'Server aplikasi mengembalikan halaman HTML (HTTP ' +
           code +
-          '). Jika aplikasi berjalan di mode preview privat, jalankan sinkronisasi lewat tombol Push/Pull di tab Koneksi Web App pada aplikasi.'
+          '). Pastikan APP_BASE_URL benar dan API serverless aktif.'
       );
     }
-    throw new Error('Respon server bukan JSON yang valid (HTTP ' + code + ').');
+    throw new Error('Respon server bukan JSON yang valid (HTTP ' + code + '). ' + raw.slice(0, 140));
   }
 }
 
@@ -1141,32 +1256,48 @@ function parseJsonResponse_(response, code) {
  * Web App Endpoint GET: dipanggil oleh aplikasi web saat menarik data dari Google Sheets.
  */
 function doGet(e) {
-  const params = (e && e.parameter) || {};
-  if (!isAuthorizedRequest_(params.token)) {
-    return jsonResponse_({ success: false, message: 'Token sinkronisasi tidak valid.' });
-  }
+  try {
+    const params = (e && e.parameter) || {};
+    if (!isAuthorizedRequest_(params.token)) {
+      return jsonResponse_({ success: false, message: 'Token sinkronisasi tidak valid.' });
+    }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (params.action === 'ping') {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (params.action === 'ping') {
+      return jsonResponse_({
+        success: true,
+        spreadsheetName: ss.getName(),
+        worksheetCount: WORKSHEET_SCHEMAS.length,
+        autoSyncOnChange: Boolean(ALBASHIROH_CONFIG.AUTO_SYNC_ON_CHANGE),
+      });
+    }
+
+    const data = readWorkbookFromSpreadsheet_(ss);
     return jsonResponse_({
       success: true,
-      spreadsheetName: ss.getName(),
-      worksheetCount: WORKSHEET_SCHEMAS.length,
+      message: 'Data 16 worksheet Google Spreadsheet berhasil dibaca.',
+      data: data,
+    });
+  } catch (err) {
+    return jsonResponse_({
+      success: false,
+      message: err && err.message ? err.message : String(err),
     });
   }
-
-  const data = readWorkbookFromSpreadsheet_(ss);
-  return jsonResponse_({
-    success: true,
-    message: 'Data 16 worksheet Google Spreadsheet berhasil dibaca.',
-    data: data,
-  });
 }
 
 /**
  * Web App Endpoint POST: dipanggil otomatis oleh aplikasi web saat Push / update data.
  */
 function doPost(e) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    return jsonResponse_({
+      success: false,
+      message: 'Google Spreadsheet sedang memproses sinkronisasi lain. Ulangi sesaat lagi.',
+    });
+  }
+
   try {
     const raw = (e && e.postData && e.postData.contents) || '{}';
     const payload = JSON.parse(raw);
@@ -1175,6 +1306,7 @@ function doPost(e) {
     }
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+    markAppWriteTimestamp_();
     applyPayloadToSpreadsheet_(ss, payload);
     return jsonResponse_({
       success: true,
@@ -1186,6 +1318,8 @@ function doPost(e) {
       success: false,
       message: err && err.message ? err.message : String(err),
     });
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -1200,7 +1334,7 @@ function jsonResponse_(obj) {
 }
 
 function applyPayloadToSpreadsheet_(ss, data) {
-  setup16SheetsStructure();
+  ensure16SheetsInitialized_(ss, false);
   const sheetsData = (data && data.sheets) || {};
 
   WORKSHEET_SCHEMAS.forEach(function (schema) {
@@ -1213,7 +1347,17 @@ function applyPayloadToSpreadsheet_(ss, data) {
       sheet.getRange(2, 1, maxRows - 1, Math.max(sheet.getMaxColumns(), schema.columns.length)).clearContent();
     }
 
-    sheet.getRange(1, 1, 1, schema.columns.length).setValues([schema.columns]);
+    const existingHeader = sheet.getRange(1, 1, 1, schema.columns.length).getValues()[0];
+    const headerMismatch = schema.columns.some(function (col, idx) {
+      return String(existingHeader[idx] || '').trim() !== col;
+    });
+    if (headerMismatch) {
+      const hdrRange = sheet.getRange(1, 1, 1, schema.columns.length);
+      hdrRange.setValues([schema.columns]);
+      hdrRange.setFontWeight('bold').setFontColor('#FFFFFF').setBackground('#17365D');
+      sheet.setFrozenRows(1);
+    }
+
     if (rows.length > 0) {
       const matrix = rows.map(function (row) {
         return schema.columns.map(function (col) {

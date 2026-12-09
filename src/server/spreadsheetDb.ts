@@ -831,6 +831,20 @@ export async function pullWorkbookFromGasNow(options?: {
         };
       }
 
+      const incomingHasNoCoreData =
+        (!Array.isArray(incomingSheets.ROLES) || incomingSheets.ROLES.length === 0) &&
+        (!Array.isArray(incomingSheets.USERS) || incomingSheets.USERS.length === 0) &&
+        (!Array.isArray(incomingSheets.LAPTOP) || incomingSheets.LAPTOP.length === 0);
+      const localHasCoreData = current.sheets.LAPTOP.length > 0 || current.sheets.USERS.length > 0;
+      if (!options?.forceApply && incomingHasNoCoreData && localHasCoreData) {
+        return {
+          changed: false,
+          syncedAt: cfg.lastSyncAt || new Date().toISOString(),
+          totalRecords: 0,
+          backupFilename: null,
+        };
+      }
+
       const now = new Date().toISOString();
       const merged = mergeGasImportedWorkbook({
         existing: current,

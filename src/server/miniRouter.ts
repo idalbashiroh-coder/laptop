@@ -225,6 +225,12 @@ export class MiniRouter {
       },
     };
 
+    if (req.method === 'OPTIONS') {
+      rawRes.statusCode = 204;
+      rawRes.end();
+      return;
+    }
+
     try {
       req.body = await parseJsonBody(rawReq);
     } catch (parseErr) {
