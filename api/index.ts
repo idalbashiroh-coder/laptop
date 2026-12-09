@@ -1,6 +1,5 @@
-import type express from 'express';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createApiExpressApp, normalizeVercelApiUrl } from '../src/server/app.ts';
+import { createApiRequestHandler, normalizeVercelApiUrl } from '../src/server/app.ts';
 import {
   flushServerlessGasPushIfNeeded,
   hasPendingServerlessGasFlush,
@@ -13,27 +12,28 @@ export const config = {
   maxDuration: 30,
 };
 
-let cachedApp: express.Express | null = null;
+let cachedHandler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | null = null;
 let dbInitialized = false;
 let coldStartSyncAttempted = false;
 
-function getApp(): express.Express {
+function getHandler(): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   if (!dbInitialized) {
     setupDatabaseSync();
     dbInitialized = true;
   }
-  if (!cachedApp) {
-    cachedApp = createApiExpressApp();
+  if (!cachedHandler) {
+    cachedHandler = createApiRequestHandler();
   }
-  return cachedApp;
+  return cachedHandler;
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     const normalizedUrl = normalizeVercelApiUrl(req.url);
     req.url = normalizedUrl;
+    (req as unknown as { originalUrl?: string }).originalUrl = normalizedUrl;
 
-    const app = getApp();
+    const apiHandler = getHandler();
 
     // On first cold start of a Vercel instance, hydrate latest state from Google Sheets
     // unless this is a direct GAS bridge endpoint or sync/version (which syncs itself).
@@ -54,7 +54,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.end = ((...args: unknown[]) => {
         if (!flushHandled && hasPendingServerlessGasFlush()) {
           flushHandled = true;
-          void flushServerlessGasPushIfNeeded(8000).finally(() => {
+          void flushServerlessGasPushIfNeeded(5000).finally(() => {
             origEnd(...(args as Parameters<typeof res.end>));
           });
           return res;
@@ -63,13 +63,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }) as typeof res.end;
     }
 
-    await new Promise<void>((resolve) => {
-      res.once('finish', resolve);
-      res.once('close', resolve);
-      app(req as express.Request, res as express.Response);
-    });
+    await apiHandler(req, res);
   } catch (err) {
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.writableEnded) {
       const message = err instanceof Error ? err.message : 'Terjadi kesalahan server serverless.';
       res.statusCode = 500;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');

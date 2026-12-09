@@ -1,4 +1,10 @@
-import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  createMiniRouter,
+  type MiniNextFunction as NextFunction,
+  type MiniRequest as Request,
+  type MiniResponse as Response,
+  type MiniRouter,
+} from './miniRouter.ts';
 import {
   buildGasExportPayload,
   buildSpreadsheetMLWorkbook,
@@ -130,7 +136,8 @@ function validateSafePhotoUrl(url: unknown): string {
 }
 
 function extractBearerToken(req: Request): string | undefined {
-  const authHeader = req.headers.authorization;
+  const rawAuth = req.headers.authorization;
+  const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return undefined;
   return authHeader.slice(7).trim();
 }
@@ -167,8 +174,8 @@ function getEffectiveUnitScope(user: SafeUser, wb: SpreadsheetWorkbook): UnitPen
   return null;
 }
 
-export function createApiRouter(): express.Router {
-  const router = express.Router();
+export function createApiRouter(): MiniRouter {
+  const router = createMiniRouter();
 
   // ==================== AUTH ROUTES ====================
   router.get('/auth/status', (_req, res) => {
@@ -3040,7 +3047,7 @@ export function createApiRouter(): express.Router {
   });
 
   // Always return JSON for unmatched API routes or unexpected API errors (never fall through to HTML)
-  router.use((_req, res) => {
+  router.use((_req: Request, res: Response) => {
     sendErr(res, 'Endpoint API tidak ditemukan.', 404);
   });
 

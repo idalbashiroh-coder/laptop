@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { createApiExpressApp } from './src/server/app.ts';
+import { createApiRequestHandler } from './src/server/app.ts';
 import { attachRealtimeWebSocket } from './src/server/realtimeSync.ts';
 import { setupDatabaseSync, startGasAutoPullWatcher, startSpreadsheetWatcher } from './src/server/spreadsheetDb.ts';
 
@@ -19,7 +19,12 @@ async function startServer() {
   startSpreadsheetWatcher();
   startGasAutoPullWatcher();
 
-  const app = createApiExpressApp();
+  const app = express();
+  const apiHandler = createApiRequestHandler();
+
+  app.use('/api', (req, res) => {
+    void apiHandler(req, res);
+  });
 
   if (!isProduction) {
     const vite = await createViteServer({

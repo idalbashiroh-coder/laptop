@@ -32,7 +32,18 @@ import {
   type WorksheetName,
 } from '../shared/types.ts';
 
-const REPO_DATA_DIR = path.resolve(process.cwd(), 'data');
+function resolveRepoDataDir(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'data'),
+    path.resolve(process.cwd(), '..', 'data'),
+    '/var/task/data',
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  return candidates[0];
+}
+
 const SERVERLESS_DATA_DIR = path.resolve(os.tmpdir(), 'albashiroh-db');
 
 function isDirectoryWritable(dir: string): boolean {
@@ -59,11 +70,11 @@ export function isServerlessRuntime(): boolean {
   ) {
     return true;
   }
-  return !isDirectoryWritable(REPO_DATA_DIR);
+  return !isDirectoryWritable(resolveRepoDataDir());
 }
 
 function getDataDir(): string {
-  return isServerlessRuntime() ? SERVERLESS_DATA_DIR : REPO_DATA_DIR;
+  return isServerlessRuntime() ? SERVERLESS_DATA_DIR : resolveRepoDataDir();
 }
 
 export function getDbFilePath(): string {
@@ -83,8 +94,9 @@ function getBackupDir(): string {
 }
 
 function seedServerlessDataDirIfNeeded(): void {
+  const repoDataDir = resolveRepoDataDir();
   const dataDir = getDataDir();
-  if (dataDir === REPO_DATA_DIR) return;
+  if (dataDir === repoDataDir) return;
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
@@ -96,7 +108,7 @@ function seedServerlessDataDirIfNeeded(): void {
   for (const filename of bundledFiles) {
     const dest = path.resolve(dataDir, filename);
     if (!fs.existsSync(dest)) {
-      const src = path.resolve(REPO_DATA_DIR, filename);
+      const src = path.resolve(repoDataDir, filename);
       if (fs.existsSync(src)) {
         try {
           fs.copyFileSync(src, dest);
@@ -1489,7 +1501,7 @@ interface PersistedGasConfigFile {
 function readPersistedGasFile(): PersistedGasConfigFile | null {
   try {
     seedServerlessDataDirIfNeeded();
-    const candidates = [getGasConfigFilePath(), path.resolve(REPO_DATA_DIR, 'gas-connector-config.json')];
+    const candidates = [getGasConfigFilePath(), path.resolve(resolveRepoDataDir(), 'gas-connector-config.json')];
     for (const filePath of candidates) {
       if (fs.existsSync(filePath)) {
         const raw = fs.readFileSync(filePath, 'utf-8');
