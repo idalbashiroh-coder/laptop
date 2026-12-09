@@ -1,0 +1,6 @@
+{
+  "name": "Katalog Peminjaman Laptop SMA & SMP IT Albashiroh Turen",
+  "description": "Sistem Informasi Inventaris, Katalog Digital, dan Peminjaman Laptop Terintegrasi Database Spreadsheet 16 Worksheet untuk SMA & SMP IT Albashiroh Turen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
