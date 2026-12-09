@@ -315,6 +315,14 @@ export function DatabaseAdminView({
   } | null>(null);
   const [gasWebAppUrlInput, setGasWebAppUrlInput] = useState('');
   const [gasAutoSyncInput, setGasAutoSyncInput] = useState(true);
+  const [gasTesting, setGasTesting] = useState(false);
+  const [gasDiag, setGasDiag] = useState<{
+    connected: boolean;
+    spreadsheetName: string;
+    laptopCount: number;
+    latencyMs: number;
+    message: string;
+  } | null>(null);
 
   const loadSheet = async (sheet: WorksheetName, silent = false) => {
     if (!silent) setLoading(true);
@@ -605,6 +613,36 @@ export function DatabaseAdminView({
     }
   };
 
+  const handleTestGasConnection = async () => {
+    if (
+      gasConfig &&
+      (gasWebAppUrlInput.trim() !== gasConfig.webAppUrl || gasAutoSyncInput !== gasConfig.autoSync)
+    ) {
+      const saved = await saveGasConnectionSettings({ skipInitialPush: true });
+      if (!saved) return;
+    }
+    setGasTesting(true);
+    try {
+      const res = await apiRequest<NonNullable<typeof gasDiag>>('/api/database/gas-test', {
+        method: 'POST',
+      });
+      setGasDiag(res.data);
+      onNotify('success', res.data.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal terhubung ke Google Apps Script.';
+      setGasDiag({
+        connected: false,
+        spreadsheetName: '-',
+        laptopCount: 0,
+        latencyMs: 0,
+        message: msg,
+      });
+      onNotify('error', msg);
+    } finally {
+      setGasTesting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3">
@@ -696,6 +734,15 @@ export function DatabaseAdminView({
                   Sinkronisasi terakhir: {formatWaktuID(gasConfig.lastSyncAt)}
                 </div>
               )}
+              {gasDiag && (
+                <div
+                  className={`text-[11px] font-medium ${
+                    gasDiag.connected ? 'text-emerald-800' : 'text-red-700'
+                  }`}
+                >
+                  {gasDiag.message}
+                </div>
+              )}
             </div>
           ) : (
             <p className="text-xs text-slate-500">
@@ -703,7 +750,18 @@ export function DatabaseAdminView({
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {gasConfig?.webAppUrl && (
+            <button
+              type="button"
+              disabled={gasTesting}
+              onClick={handleTestGasConnection}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-white border border-emerald-300 hover:bg-emerald-50 rounded-lg whitespace-nowrap disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${gasTesting ? 'animate-spin' : ''}`} />
+              {gasTesting ? 'Menguji...' : 'Uji Koneksi GAS'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openGasModal('connect')}

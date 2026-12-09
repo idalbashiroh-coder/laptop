@@ -4,7 +4,7 @@
     "schema_version": "1.0.0",
     "timezone": "Asia/Jakarta",
     "initialized_at": "2026-12-07T14:09:29.005Z",
-    "last_updated_at": "2026-12-09T14:45:28.601Z"
+    "last_updated_at": "2026-12-09T15:33:30.278Z"
   },
   "headers": {
     "USERS": [
@@ -226,9 +226,9 @@
         "status_aktif": true,
         "failed_attempts": 0,
         "locked_until": "",
-        "last_login": "2026-12-09T14:42:49.525Z",
+        "last_login": "2026-12-09T14:45:44.447Z",
         "created_at": "2026-12-07T14:14:36.276Z",
-        "updated_at": "2026-12-09T14:42:49.525Z"
+        "updated_at": "2026-12-09T14:45:44.447Z"
       },
       {
         "user_id": "USR-PETUGAS-SMA",
@@ -1247,6 +1247,50 @@
     "RIWAYAT_STATUS": [],
     "LOG_AKTIVITAS": [
       {
+        "log_id": "LOG-261209-CA5929",
+        "user_id": "GAS-BRIDGE",
+        "username": "google-apps-script",
+        "role": "INTEGRASI",
+        "aksi": "PULL_GOOGLE_SHEETS",
+        "modul": "DATABASE",
+        "target_id": "GAS_BRIDGE",
+        "detail": "Sinkronisasi otomatis 16 worksheet dari Google Spreadsheet (72 total baris).",
+        "waktu": "2026-12-09T15:29:56.216Z"
+      },
+      {
+        "log_id": "LOG-261209-0E3703",
+        "user_id": "USR-261207-D12B16",
+        "username": "admin",
+        "role": "SUPER_ADMIN",
+        "aksi": "LOGOUT",
+        "modul": "AUTH",
+        "target_id": "USR-261207-D12B16",
+        "detail": "Pengguna keluar dari sistem.",
+        "waktu": "2026-12-09T15:26:03.930Z"
+      },
+      {
+        "log_id": "LOG-261209-399E9A",
+        "user_id": "GAS-BRIDGE",
+        "username": "google-apps-script",
+        "role": "INTEGRASI",
+        "aksi": "PULL_GOOGLE_SHEETS",
+        "modul": "DATABASE",
+        "target_id": "GAS_BRIDGE",
+        "detail": "Sinkronisasi otomatis 16 worksheet dari Google Spreadsheet (70 total baris).",
+        "waktu": "2026-12-09T15:26:00.130Z"
+      },
+      {
+        "log_id": "LOG-261209-8EB6FC",
+        "user_id": "USR-261207-D12B16",
+        "username": "admin",
+        "role": "SUPER_ADMIN",
+        "aksi": "LOGIN",
+        "modul": "AUTH",
+        "target_id": "USR-261207-D12B16",
+        "detail": "Login berhasil (SUPER_ADMIN).",
+        "waktu": "2026-12-09T14:45:44.447Z"
+      },
+      {
         "log_id": "LOG-261209-A7F5CB",
         "user_id": "GAS-BRIDGE",
         "username": "google-apps-script",
@@ -1388,10 +1432,10 @@
       },
       {
         "kunci": "GAS_LAST_SYNC_AT",
-        "nilai": "2026-12-09T14:44:22.162Z",
+        "nilai": "2026-12-09T15:29:56.214Z",
         "kategori": "INTEGRASI",
         "deskripsi": "Waktu sinkronisasi terakhir dengan Google Apps Script.",
-        "updated_at": "2026-12-09T14:44:22.162Z",
+        "updated_at": "2026-12-09T15:29:56.214Z",
         "updated_by": "AUTO_SYNC"
       }
     ],

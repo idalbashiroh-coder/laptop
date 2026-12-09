@@ -745,6 +745,65 @@ export function describeNonJsonGasResponse(rawText: string, httpStatus: number):
   return `Respon dari URL Web App bukan JSON yang valid (HTTP ${httpStatus}). Pastikan kode Code.gs sudah diterapkan sebagai Aplikasi Web.`;
 }
 
+export async function testGasConnectionLive(actorUsername = 'SYSTEM'): Promise<{
+  connected: boolean;
+  webAppUrl: string;
+  spreadsheetName: string;
+  worksheetCount: number;
+  laptopCount: number;
+  autoSyncOnChange: boolean | null;
+  latencyMs: number;
+  message: string;
+}> {
+  const cfg = await withLock(() => getOrCreateGasConfigSync(actorUsername));
+  const urlCheck = validateGasWebAppUrl(cfg.webAppUrl);
+  if (!urlCheck.valid || !urlCheck.normalized) {
+    throw new Error('URL Web App Google Apps Script belum diisi atau tidak valid.');
+  }
+  const t0 = Date.now();
+  const pullUrl = new URL(urlCheck.normalized);
+  pullUrl.searchParams.set('action', 'pull');
+  pullUrl.searchParams.set('token', cfg.syncToken);
+  const gasRes = await fetch(pullUrl.toString(), {
+    method: 'GET',
+    redirect: 'follow',
+    signal: AbortSignal.timeout(20000),
+  });
+  const text = await gasRes.text();
+  let gasJson: {
+    success?: boolean;
+    message?: string;
+    data?: {
+      spreadsheetName?: string;
+      sheets?: Partial<Record<WorksheetName, unknown[]>>;
+    };
+  } = {};
+  try {
+    gasJson = JSON.parse(text) as typeof gasJson;
+  } catch {
+    throw new Error(describeNonJsonGasResponse(text, gasRes.status));
+  }
+  if (!gasRes.ok || !gasJson.success || !gasJson.data?.sheets) {
+    throw new Error(gasJson.message || 'Google Apps Script menolak permintaan sinkronisasi.');
+  }
+  const sheets = gasJson.data.sheets;
+  const laptopRows = Array.isArray(sheets.LAPTOP) ? sheets.LAPTOP : [];
+  const activeLaptops = laptopRows.filter(
+    (item) => item && typeof item === 'object' && !(item as Record<string, unknown>).is_deleted
+  );
+  const latencyMs = Date.now() - t0;
+  return {
+    connected: true,
+    webAppUrl: urlCheck.normalized,
+    spreadsheetName: gasJson.data.spreadsheetName || cfg.spreadsheetName,
+    worksheetCount: Object.keys(sheets).length,
+    laptopCount: activeLaptops.length,
+    autoSyncOnChange: cfg.autoSync,
+    latencyMs,
+    message: `Terhubung ke "${gasJson.data.spreadsheetName || 'Google Spreadsheet'}" (${activeLaptops.length} laptop aktif, ${latencyMs} ms).`,
+  };
+}
+
 export async function pushWorkbookToGasNow(options?: {
   actor?: { user_id: string; username: string; role: string };
   logAction?: boolean;
@@ -1027,7 +1086,7 @@ export function hasServerlessGasHydrated(): boolean {
   return serverlessGasHydrated;
 }
 
-export async function syncFromGasIfServerlessIdle(minIntervalMs = 12000, timeoutMs = 8500): Promise<void> {
+export async function syncFromGasIfServerlessIdle(minIntervalMs = 12000, timeoutMs = 9200): Promise<void> {
   if (!isServerlessRuntime()) return;
   if (activeServerlessSyncPromise) {
     await activeServerlessSyncPromise;

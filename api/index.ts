@@ -39,7 +39,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       normalizedUrl.startsWith('/api/sync/version');
 
     if (isServerlessRuntime() && !hasServerlessGasHydrated() && !isGasBridgeEndpoint) {
-      await syncFromGasIfServerlessIdle(3000, 8500);
+      await syncFromGasIfServerlessIdle(3000, 9200);
     }
 
     // Ensure mutating serverless requests flush updates to Google Sheets before the Lambda freezes.

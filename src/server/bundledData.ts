@@ -1,5 +1,5 @@
-import bundledGasConfigJson from '../../data/gas-connector-config.json' with { type: 'json' };
-import bundledWorkbookJson from '../../data/DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json' with { type: 'json' };
+import bundledGasConfigJson from '../../data/gas-connector-config.json';
+import bundledWorkbookJson from '../../data/DATABASE_KATALOG_PEMINJAMAN_LAPTOP_ALBASHIROH.json';
 import type { SpreadsheetWorkbook } from '../shared/types.ts';
 
 export interface BundledGasConfig {

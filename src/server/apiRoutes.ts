@@ -69,6 +69,7 @@ import {
   seedSampleSchoolData,
   setupDatabaseSync,
   syncFromGasIfServerlessIdle,
+  testGasConnectionLive,
   toSafeUser,
   updateGasConfigSync,
   upsertSettingEntry,
@@ -2964,6 +2965,24 @@ export function createApiRouter(): MiniRouter {
       sendErr(
         res,
         err instanceof Error ? err.message : 'Gagal menarik data dari Google Spreadsheet.',
+        502
+      );
+    }
+  });
+
+  router.post('/database/gas-test', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const user = req.currentUser!;
+      if (!checkPermission(user.role_code, user.unit_akses, 'MANAGE_DATABASE')) {
+        sendErr(res, 'Akses ditolak.', 403);
+        return;
+      }
+      const diag = await testGasConnectionLive(user.username);
+      sendOk(res, diag.message, diag);
+    } catch (err) {
+      sendErr(
+        res,
+        err instanceof Error ? err.message : 'Gagal menguji koneksi ke Google Apps Script.',
         502
       );
     }
