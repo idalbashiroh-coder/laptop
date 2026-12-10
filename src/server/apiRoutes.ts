@@ -305,7 +305,7 @@ export function createApiRouter(): MiniRouter {
             wb.sheets.USERS.push(user);
           }
           user.last_login = new Date().toISOString();
-          writeWorkbook(wb);
+          writeWorkbook(wb, { skipGasPush: isServerlessRuntime() });
           const session = createSession(user.user_id);
           return { user: toSafeUser(user, wb), token: session.token, expiresAt: session.expiresAt };
         }
@@ -327,7 +327,7 @@ export function createApiRouter(): MiniRouter {
             user.locked_until = new Date(Date.now() + 5 * 60 * 1000).toISOString();
           }
           user.updated_at = new Date().toISOString();
-          writeWorkbook(wb);
+          writeWorkbook(wb, { skipGasPush: isServerlessRuntime() });
           return { error: 'Username/email atau password salah.', status: 401 as const };
         }
 
@@ -338,7 +338,7 @@ export function createApiRouter(): MiniRouter {
         user.updated_at = now;
         const safeUser = toSafeUser(user, wb);
         appendLog(wb, { user_id: safeUser.user_id, username: safeUser.username, role: safeUser.role_code }, 'LOGIN', 'AUTH', safeUser.user_id, `Login berhasil (${safeUser.role_code}).`);
-        writeWorkbook(wb);
+        writeWorkbook(wb, { skipGasPush: isServerlessRuntime() });
 
         const session = createSession(user.user_id);
         return { user: safeUser, token: session.token, expiresAt: session.expiresAt };
@@ -359,7 +359,7 @@ export function createApiRouter(): MiniRouter {
     await withLock(() => {
       const wb = readWorkbook();
       appendLog(wb, { user_id: user.user_id, username: user.username, role: user.role_code }, 'LOGOUT', 'AUTH', user.user_id, 'Pengguna keluar dari sistem.');
-      writeWorkbook(wb);
+      writeWorkbook(wb, { skipGasPush: isServerlessRuntime() });
     });
     revokeSession(req.authToken);
     sendOk(res, 'Logout berhasil.', null);

@@ -47,6 +47,7 @@ export function CatalogView({
   const [items, setItems] = useState<CatalogLaptop[]>([]);
   const [brands, setBrands] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const [search, setSearch] = useState('');
   const [unitFilter, setUnitFilter] = useState('');
@@ -72,6 +73,11 @@ export function CatalogView({
       const res = await apiRequest<{ items: CatalogLaptop[]; brands: string[] }>(`/api/catalog?${qs.toString()}`);
       setItems(res.data.items);
       setBrands(res.data.brands);
+      setLoadError('');
+    } catch (err) {
+      if (!silent) {
+        setLoadError(err instanceof Error ? err.message : 'Gagal memuat katalog laptop dari server.');
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -226,6 +232,17 @@ export function CatalogView({
       {/* Catalog Grid */}
       {loading ? (
         <LoadingState message="Memuat katalog laptop..." />
+      ) : loadError && items.length === 0 ? (
+        <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-6 text-center space-y-3">
+          <p className="text-sm font-medium text-red-800">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => void loadCatalog()}
+            className="px-4 py-2 text-xs font-semibold text-white bg-[#17365D] rounded-lg hover:bg-[#102642]"
+          >
+            Muat Ulang Katalog
+          </button>
+        </div>
       ) : items.length === 0 ? (
         <EmptyState
           title="Tidak ada laptop yang sesuai"

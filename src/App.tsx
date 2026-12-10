@@ -94,6 +94,8 @@ export default function App() {
       const res = await apiRequest<{ needsBootstrap: boolean; schoolName: string }>('/api/auth/status');
       setNeedsBootstrap(res.data.needsBootstrap);
       setSchoolName(res.data.schoolName);
+    } catch {
+      // Fallback to public catalog defaults if status endpoint fails temporarily
     } finally {
       setBootLoading(false);
     }

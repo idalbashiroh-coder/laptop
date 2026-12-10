@@ -807,6 +807,7 @@ export async function testGasConnectionLive(actorUsername = 'SYSTEM'): Promise<{
 export async function pushWorkbookToGasNow(options?: {
   actor?: { user_id: string; username: string; role: string };
   logAction?: boolean;
+  timeoutMs?: number;
 }): Promise<{ syncedAt: string; message: string }> {
   const cfg = await withLock(() => getOrCreateGasConfigSync(options?.actor?.username ?? 'SYSTEM'));
   const urlCheck = validateGasWebAppUrl(cfg.webAppUrl);
@@ -825,7 +826,7 @@ export async function pushWorkbookToGasNow(options?: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: cfg.syncToken, ...payload }),
       redirect: 'follow',
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(options?.timeoutMs ?? 30000),
     });
 
     const text = await gasRes.text();
@@ -1060,7 +1061,7 @@ export function hasPendingServerlessGasFlush(): boolean {
   return needsServerlessGasFlush;
 }
 
-export async function flushServerlessGasPushIfNeeded(timeoutMs = 8000): Promise<void> {
+export async function flushServerlessGasPushIfNeeded(timeoutMs = 8500): Promise<void> {
   if (!needsServerlessGasFlush) return;
   needsServerlessGasFlush = false;
   try {
@@ -1070,10 +1071,7 @@ export async function flushServerlessGasPushIfNeeded(timeoutMs = 8000): Promise<
     const token = wb.sheets.PENGATURAN.find((p) => p.kunci === 'GAS_SYNC_TOKEN')?.nilai ?? '';
     const check = validateGasWebAppUrl(rawUrl);
     if (!autoSync || !check.valid || !check.normalized || !token) return;
-    await Promise.race([
-      pushWorkbookToGasNow({ logAction: false }),
-      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-    ]);
+    await pushWorkbookToGasNow({ logAction: false, timeoutMs });
   } catch {
     // Non-fatal background sync error on serverless
   }

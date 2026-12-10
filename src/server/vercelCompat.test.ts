@@ -222,6 +222,16 @@ test('pre-built api/index.mjs ESM bundle runs standalone without process.cwd()/d
       assert.equal(catalogJson.success, true);
       assert.ok(catalogJson.data.items.length >= 8, `Expected bundled laptops without cwd/data, got ${catalogJson.data.items.length}`);
 
+      const authStatusRes = await prevFetch(`http://127.0.0.1:${addr.port}/api/index?__path=auth/status`);
+      assert.equal(authStatusRes.status, 200);
+      const authStatusJson = (await authStatusRes.json()) as {
+        success: boolean;
+        data: { needsBootstrap: boolean; worksheetCount: number };
+      };
+      assert.equal(authStatusJson.success, true);
+      assert.equal(authStatusJson.data.needsBootstrap, false);
+      assert.equal(authStatusJson.data.worksheetCount, 16);
+
       const loginRes = await prevFetch(`http://127.0.0.1:${addr.port}/api/index?__path=auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -230,6 +240,80 @@ test('pre-built api/index.mjs ESM bundle runs standalone without process.cwd()/d
       assert.equal(loginRes.status, 401);
       const loginJson = (await loginRes.json()) as { success: boolean; message: string };
       assert.equal(loginJson.success, false);
+
+      // Verify full Petugas/Admin login flow via ADMIN_PASSCODE on isolated serverless bundle
+      const prevPasscode = process.env.ADMIN_PASSCODE;
+      process.env.ADMIN_PASSCODE = 'verify-admin-9876';
+      try {
+        const gasPostHits: string[] = [];
+        const baseFetch = globalThis.fetch;
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (urlStr.startsWith('https://script.google.com/') && init?.method === 'POST') {
+            gasPostHits.push(urlStr);
+          }
+          return baseFetch(input, init);
+        }) as typeof fetch;
+
+        const adminLoginRes = await prevFetch(`http://127.0.0.1:${addr.port}/api/index?__path=auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: 'admin', password: 'verify-admin-9876' }),
+        });
+        assert.equal(adminLoginRes.status, 200);
+        const adminLoginJson = (await adminLoginRes.json()) as {
+          success: boolean;
+          data: { token: string; user: { username: string; role_code: string } };
+        };
+        assert.equal(adminLoginJson.success, true);
+        assert.equal(adminLoginJson.data.user.username, 'admin');
+        assert.equal(adminLoginJson.data.user.role_code, 'SUPER_ADMIN');
+        assert.ok(adminLoginJson.data.token.startsWith('v1.'));
+        // Login on serverless must remain fast and not block waiting on GAS push
+        assert.equal(gasPostHits.length, 0);
+
+        // Verify token works seamlessly on a simulated second Lambda instance (fresh import)
+        const mod2 = (await import(`file://${bundlePath}?lambda=2`)) as {
+          default: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
+        };
+        const srv2 = http.createServer((req, res) => {
+          void mod2.default(req, res);
+        });
+        await new Promise<void>((resolve) => srv2.listen(0, '127.0.0.1', () => resolve()));
+        try {
+          const addr2 = srv2.address();
+          assert.ok(addr2 && typeof addr2 === 'object');
+          const authHeader = { Authorization: `Bearer ${adminLoginJson.data.token}` };
+
+          const dashRes = await prevFetch(`http://127.0.0.1:${addr2.port}/api/index?__path=dashboard`, {
+            headers: authHeader,
+          });
+          assert.equal(dashRes.status, 200);
+          const dashJson = (await dashRes.json()) as { success: boolean };
+          assert.equal(dashJson.success, true);
+
+          const gasCfgRes = await prevFetch(`http://127.0.0.1:${addr2.port}/api/index?__path=database/gas-config`, {
+            headers: authHeader,
+          });
+          assert.equal(gasCfgRes.status, 200);
+          const gasCfgJson = (await gasCfgRes.json()) as {
+            success: boolean;
+            data: { webAppUrl: string; autoSync: boolean; scriptCode: string };
+          };
+          assert.equal(gasCfgJson.success, true);
+          assert.equal(gasCfgJson.data.autoSync, true);
+          assert.match(gasCfgJson.data.webAppUrl, /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/);
+          assert.match(gasCfgJson.data.scriptCode, /AUTO_SYNC_ON_CHANGE:\s*true/);
+        } finally {
+          await new Promise<void>((resolve) => srv2.close(() => resolve()));
+        }
+      } finally {
+        if (prevPasscode === undefined) {
+          delete process.env.ADMIN_PASSCODE;
+        } else {
+          process.env.ADMIN_PASSCODE = prevPasscode;
+        }
+      }
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }

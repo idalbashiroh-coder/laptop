@@ -49,7 +49,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.end = ((...args: unknown[]) => {
         if (!flushHandled && hasPendingServerlessGasFlush()) {
           flushHandled = true;
-          void flushServerlessGasPushIfNeeded(5000)
+          void flushServerlessGasPushIfNeeded(8500)
             .catch(() => undefined)
             .finally(() => {
               origEnd(...(args as Parameters<typeof res.end>));
